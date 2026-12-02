@@ -472,6 +472,45 @@ describe(FingerprintDbManager, () => {
       const result = await fingerprintDbManager.getFirstGitHubArtifactAsync('multiHash', 'ios');
       expect(result?.artifactId).toBe('artifact-first');
     });
+
+    it('should preserve combined (null-platform) fingerprints for both ios and android artifacts', async () => {
+      const artifactsManager = fingerprintDbManager.getArtifactsManager();
+      await fingerprintDbManager.upsertFingerprintByGitCommitHashAsync('sharedCommit', {
+        fingerprint: { sources: [], hash: 'sharedHash' },
+        platform: undefined,
+      });
+      const fp1 = await fingerprintDbManager.getEntityFromGitCommitHashAsync('sharedCommit');
+      await artifactsManager.insertArtifactAsync({
+        fingerprintId: fp1!.id,
+        artifactId: 'art-ios',
+        artifactUrl: 'https://github.com/example/ios.zip',
+        artifactDigest: 'sha256:ios',
+        workflowRunId: '401',
+        platform: 'ios',
+      });
+
+      await fingerprintDbManager.upsertFingerprintByGitCommitHashAsync('sharedCommit', {
+        fingerprint: { sources: [], hash: 'sharedHash' },
+        platform: undefined,
+      });
+      const fp2 = await fingerprintDbManager.getEntityFromGitCommitHashAsync('sharedCommit');
+      await artifactsManager.insertArtifactAsync({
+        fingerprintId: fp2!.id,
+        artifactId: 'art-android',
+        artifactUrl: 'https://github.com/example/android.zip',
+        artifactDigest: 'sha256:android',
+        workflowRunId: '402',
+        platform: 'android',
+      });
+
+      expect(
+        (await fingerprintDbManager.getFirstGitHubArtifactAsync('sharedHash', 'ios'))?.artifactId
+      ).toBe('art-ios');
+      expect(
+        (await fingerprintDbManager.getFirstGitHubArtifactAsync('sharedHash', 'android'))
+          ?.artifactId
+      ).toBe('art-android');
+    });
   });
 
   it('database initialization with migration system should work correctly', async () => {

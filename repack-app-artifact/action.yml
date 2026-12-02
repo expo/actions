@@ -21,6 +21,7 @@ runs:
     - name: Download artifact
       id: download-artifact
       if: steps.query-artifact.outputs.run-id != ''
+      continue-on-error: true
       uses: actions/download-artifact@v5
       with:
         name: ${{ inputs.artifact-name }}
@@ -30,7 +31,7 @@ runs:
 
     - name: Repack app
       id: repack
-      if: steps.download-artifact.outputs.download-path != ''
+      if: steps.download-artifact.outcome == 'success' && steps.download-artifact.outputs.download-path != ''
       uses: expo/actions/repack-app@main
       with:
         platform: ${{ inputs.platform }}
@@ -41,7 +42,7 @@ runs:
 
     - name: Build
       id: build
-      if: ${{ steps.query-artifact.outputs.run-id == '' }}
+      if: ${{ steps.download-artifact.outcome != 'success' || steps.download-artifact.outputs.download-path == '' }}
       shell: ${{ inputs.build-command-shell }}
       working-directory: ${{ inputs.working-directory }}
       run: ${{ inputs.build-command }}
@@ -155,7 +156,7 @@ outputs:
     value: ${{ steps.upload-artifact.outputs.artifact-digest }}
   repack-executed:
     description: Whether repack was executed
-    value: ${{ steps.download-artifact.outputs.download-path != '' }}
+    value: ${{ steps.download-artifact.outcome == 'success' && steps.download-artifact.outputs.download-path != '' }}
   build-executed:
-    description: Whether build-command was executed (true if no artifact found)
-    value: ${{ steps.query-artifact.outputs.run-id == '' }}
+    description: Whether build-command was executed (true if no artifact found or download failed)
+    value: ${{ steps.download-artifact.outcome != 'success' || steps.download-artifact.outputs.download-path == '' }}

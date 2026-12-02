@@ -25,6 +25,7 @@ export interface FingerprintOutput {
 export interface FingerprintState extends FingerprintOutput {
   currentGitCommitHash: string;
   previousGitCommitHash: string;
+  platform?: Fingerprint.Platform;
 }
 
 /**
@@ -40,7 +41,13 @@ export async function createFingerprintOutputAsync(
     input.fingerprintInstallationCache
   );
   const fingerprint = require('@expo/fingerprint') as typeof import('@expo/fingerprint');
-  const currentFingerprint = await fingerprint.createFingerprintAsync(input.workingDirectory);
+  const options: Fingerprint.Options | undefined = input.platform
+    ? { platforms: [input.platform] }
+    : undefined;
+  const currentFingerprint = await fingerprint.createFingerprintAsync(
+    input.workingDirectory,
+    options
+  );
 
   let previousFingerprint: FingerprintDbEntity | null = null;
   if (input.previousGitCommitHash) {
@@ -108,7 +115,18 @@ export function collectFingerprintActionInput() {
         : githubContext.sha),
     savingDbBranch: getInput('saving-db-branch') || undefined,
     fingerprintStateOutputFile: getInput('fingerprint-state-output-file'),
+    platform: parsePlatformInput(getInput('platform')),
   };
+}
+
+function parsePlatformInput(value: string): Fingerprint.Platform | undefined {
+  if (!value) {
+    return undefined;
+  }
+  if (value === 'android' || value === 'ios') {
+    return value;
+  }
+  throw new Error(`Invalid platform input "${value}". Expected "android" or "ios".`);
 }
 
 /**
@@ -161,11 +179,17 @@ export async function installFingerprintAsync(
   });
 }
 
+export function createDbCacheSaveKey(cacheKey: string, timestamp: number = Date.now()): string {
+  const runId = githubContext.runId || 'local';
+  const runAttempt = process.env['GITHUB_RUN_ATTEMPT'] || '1';
+  return `${cacheKey}-run-${runId}-${runAttempt}-${timestamp}`;
+}
+
 /**
  * Restore database from the remote cache.
  */
 export async function restoreDbFromCacheAsync(cacheKey: string, dbPath: string) {
-  return downloadCache(dbPath, cacheKey);
+  return downloadCache(dbPath, `${cacheKey}-run-latest`, [`${cacheKey}-run-`]);
 }
 
 /**
@@ -173,6 +197,7 @@ export async function restoreDbFromCacheAsync(cacheKey: string, dbPath: string) 
  * This will fetch from the local tool cache.
  */
 export async function saveDbToCacheAsync(cacheKey: string, dbPath: string) {
-  info(`Saving fingerprint database to cache: ${cacheKey}`);
-  return uploadCache(dbPath, cacheKey);
+  const saveKey = createDbCacheSaveKey(cacheKey);
+  info(`Saving fingerprint database to cache: ${saveKey}`);
+  return uploadCache(dbPath, saveKey);
 }

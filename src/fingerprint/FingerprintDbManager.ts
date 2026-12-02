@@ -211,7 +211,7 @@ export class FingerprintDbManager implements IDbManager {
   }
 
   public async closeAsync(): Promise<void> {
-    this.db?.closeAsync();
+    await this.db?.closeAsync();
   }
 
   //#region private

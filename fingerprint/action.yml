@@ -49,6 +49,9 @@ inputs:
   fingerprint-state-output-file:
     description: The output file to save the fingerprint state
     required: false
+  platform:
+    description: Limit fingerprint calculation to a single platform (android | ios)
+    required: false
 
 outputs:
   previous-fingerprint:
