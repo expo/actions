@@ -1,6 +1,5 @@
 import { ReserveCacheError } from '@actions/cache';
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -112,11 +111,20 @@ describe(collectFingerprintActionInput, () => {
 });
 
 describe('rotating fingerprint DB cache lifecycle', () => {
-  let tmpDir: string;
-  let cacheEntries: { key: string; bytes: Buffer }[];
+  let createdFiles: string[];
+  let cacheEntries: { key: string; bytes: Uint8Array }[];
+
+  function makeTempFile(name: string): string {
+    const filePath = path.join(
+      os.tmpdir(),
+      `fingerprint-cache-${Date.now()}-${Math.random().toString(36).slice(2)}-${name}`
+    );
+    createdFiles.push(filePath);
+    return filePath;
+  }
 
   beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fingerprint-cache-test-'));
+    createdFiles = [];
     cacheEntries = [];
     currentRunId = 1001;
 
@@ -129,7 +137,7 @@ describe('rotating fingerprint DB cache lifecycle', () => {
         if (cacheEntries.some((entry) => entry.key === key)) {
           throw new ReserveCacheError(`Unable to reserve cache with key ${key}`);
         }
-        cacheEntries.push({ key, bytes: fs.readFileSync(paths[0]) });
+        cacheEntries.push({ key, bytes: await Bun.file(paths[0]).bytes() });
         return cacheEntries.length;
       },
       restoreCache: async (paths: string[], primaryKey: string, restoreKeys: string[] = []) => {
@@ -137,12 +145,12 @@ describe('rotating fingerprint DB cache lifecycle', () => {
         for (const candidate of candidates) {
           const exact = cacheEntries.find((e) => e.key === candidate);
           if (exact) {
-            fs.writeFileSync(paths[0], exact.bytes);
+            await Bun.write(paths[0], exact.bytes);
             return exact.key;
           }
           for (let i = cacheEntries.length - 1; i >= 0; i--) {
             if (cacheEntries[i].key.startsWith(candidate)) {
-              fs.writeFileSync(paths[0], cacheEntries[i].bytes);
+              await Bun.write(paths[0], cacheEntries[i].bytes);
               return cacheEntries[i].key;
             }
           }
@@ -152,12 +160,17 @@ describe('rotating fingerprint DB cache lifecycle', () => {
     }));
   });
 
-  afterEach(() => {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+  afterEach(async () => {
+    for (const filePath of createdFiles) {
+      const file = Bun.file(filePath);
+      if (await file.exists()) {
+        await file.delete();
+      }
+    }
   });
 
   it('persists and restores latest DB across runs without ReserveCacheError', async () => {
-    const db1Path = path.join(tmpDir, 'run1.db');
+    const db1Path = makeTempFile('run1.db');
     expect(await restoreDbFromCacheAsync('fingerprint-db-android', db1Path)).toBeNull();
 
     const db1 = new FingerprintDbManager(db1Path);
@@ -179,7 +192,7 @@ describe('rotating fingerprint DB cache lifecycle', () => {
     await saveDbToCacheAsync('fingerprint-db-android', db1Path);
 
     // Run 2 (PR with same hash) restores Run 1's DB and finds art-1.
-    const db2Path = path.join(tmpDir, 'run2.db');
+    const db2Path = makeTempFile('run2.db');
     expect(await restoreDbFromCacheAsync('fingerprint-db-android', db2Path)).toBe(db2Path);
     const db2 = new FingerprintDbManager(db2Path);
     await db2.initAsync();
@@ -189,7 +202,7 @@ describe('rotating fingerprint DB cache lifecycle', () => {
 
     // Run 3 (new main run with a new native hash) appends commit-b + art-2 and saves under a fresh key.
     currentRunId = 1002;
-    const db3Path = path.join(tmpDir, 'run3.db');
+    const db3Path = makeTempFile('run3.db');
     expect(await restoreDbFromCacheAsync('fingerprint-db-android', db3Path)).toBe(db3Path);
     const db3 = new FingerprintDbManager(db3Path);
     await db3.initAsync();
@@ -210,7 +223,7 @@ describe('rotating fingerprint DB cache lifecycle', () => {
     await saveDbToCacheAsync('fingerprint-db-android', db3Path);
 
     // Run 4 restores Run 3's DB and resolves both previous and new hashes.
-    const db4Path = path.join(tmpDir, 'run4.db');
+    const db4Path = makeTempFile('run4.db');
     expect(await restoreDbFromCacheAsync('fingerprint-db-android', db4Path)).toBe(db4Path);
     const db4 = new FingerprintDbManager(db4Path);
     await db4.initAsync();
@@ -220,17 +233,17 @@ describe('rotating fingerprint DB cache lifecycle', () => {
   });
 
   it('isolates default fingerprint-db prefix from platform-specific keys', async () => {
-    const androidDb = path.join(tmpDir, 'android.db');
-    fs.writeFileSync(androidDb, 'android-db-bytes');
+    const androidDb = makeTempFile('android.db');
+    await Bun.write(androidDb, 'android-db-bytes');
     await saveDbToCacheAsync('fingerprint-db-android', androidDb);
 
-    const defaultDb = path.join(tmpDir, 'default.db');
+    const defaultDb = makeTempFile('default.db');
     expect(await restoreDbFromCacheAsync('fingerprint-db', defaultDb)).toBeNull();
   });
 
   it('ignores stale legacy unversioned cache keys', async () => {
     cacheEntries.push({ key: 'fingerprint-db', bytes: Buffer.from('stale-legacy-db') });
-    const restoredPath = path.join(tmpDir, 'legacy.db');
+    const restoredPath = makeTempFile('legacy.db');
     expect(await restoreDbFromCacheAsync('fingerprint-db', restoredPath)).toBeNull();
   });
 
