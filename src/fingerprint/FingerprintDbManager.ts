@@ -57,7 +57,7 @@ export class FingerprintDbManager implements IDbManager {
 
     await this.db.runAsync(
       `INSERT INTO ${FingerprintDbManager.TABLE_NAME} (git_commit_hash, eas_build_id, fingerprint_hash, fingerprint, platform) VALUES (?, ?, ?, json(?), ?) \
-       ON CONFLICT(git_commit_hash) DO UPDATE SET eas_build_id = ?, fingerprint_hash = ?, fingerprint = json(?), platform = ?`,
+       ON CONFLICT(git_commit_hash, COALESCE(platform, '')) DO UPDATE SET eas_build_id = ?, fingerprint_hash = ?, fingerprint = json(?)`,
       gitCommitHash,
       easBuildId,
       params.fingerprint.hash,
@@ -65,8 +65,7 @@ export class FingerprintDbManager implements IDbManager {
       platform,
       easBuildId,
       params.fingerprint.hash,
-      fingerprintString,
-      platform
+      fingerprintString
     );
   }
 
@@ -100,15 +99,28 @@ export class FingerprintDbManager implements IDbManager {
   }
 
   public async getEntityFromGitCommitHashAsync(
-    gitCommitHash: string
+    gitCommitHash: string,
+    platform?: string | null
   ): Promise<FingerprintDbEntity | null> {
     if (!this.db) {
       throw new Error('Database not initialized. Call initAsync() first.');
     }
-    const row = await this.db.getAsync<RawFingerprintDbEntity>(
-      `SELECT * FROM ${FingerprintDbManager.TABLE_NAME} WHERE git_commit_hash = ?`,
-      gitCommitHash
-    );
+    const row =
+      platform === undefined
+        ? await this.db.getAsync<RawFingerprintDbEntity>(
+            `SELECT * FROM ${FingerprintDbManager.TABLE_NAME} WHERE git_commit_hash = ?`,
+            gitCommitHash
+          )
+        : platform === null
+          ? await this.db.getAsync<RawFingerprintDbEntity>(
+              `SELECT * FROM ${FingerprintDbManager.TABLE_NAME} WHERE git_commit_hash = ? AND platform IS NULL`,
+              gitCommitHash
+            )
+          : await this.db.getAsync<RawFingerprintDbEntity>(
+              `SELECT * FROM ${FingerprintDbManager.TABLE_NAME} WHERE git_commit_hash = ? AND platform = ?`,
+              gitCommitHash,
+              platform
+            );
     return row ? FingerprintDbManager.serialize(row) : null;
   }
 
@@ -203,6 +215,54 @@ export class FingerprintDbManager implements IDbManager {
     };
   }
 
+  public async getLatestGitHubArtifactAsync(
+    fingerprintHash: string,
+    platform: string
+  ): Promise<{
+    id: number;
+    artifactId: string;
+    artifactUrl: string;
+    artifactDigest: string;
+    workflowRunId: string;
+    platform: string;
+  } | null> {
+    if (!this.db) {
+      throw new Error('Database not initialized. Call initAsync() first.');
+    }
+
+    const row = await this.db.getAsync<{
+      id: number;
+      artifact_id: string;
+      artifact_url: string;
+      artifact_digest: string;
+      workflow_run_id: string;
+      platform: string;
+    }>(
+      `SELECT ga.id, ga.artifact_id, ga.artifact_url, ga.artifact_digest, ga.workflow_run_id, ga.platform
+       FROM ${FingerprintDbManager.TABLE_NAME} f
+       JOIN github_artifacts ga ON f.id = ga.fingerprint_id
+       WHERE f.fingerprint_hash = ? AND (ga.platform = ? AND (f.platform = ? OR f.platform IS NULL))
+       ORDER BY ga.id DESC, f.id DESC
+       LIMIT 1`,
+      fingerprintHash,
+      platform,
+      platform
+    );
+
+    if (!row) {
+      return null;
+    }
+
+    return {
+      id: row.id,
+      artifactId: row.artifact_id,
+      artifactUrl: row.artifact_url,
+      artifactDigest: row.artifact_digest,
+      workflowRunId: row.workflow_run_id,
+      platform: row.platform,
+    };
+  }
+
   public getArtifactsManager(): GitHubArtifactsDbManager {
     if (!this.db) {
       throw new Error('Database not initialized. Call initAsync() first.');
@@ -230,7 +290,7 @@ export class FingerprintDbManager implements IDbManager {
   ];
 
   private static readonly INDEXES = [
-    `CREATE UNIQUE INDEX IF NOT EXISTS idx_git_commit_hash ON ${this.TABLE_NAME} (git_commit_hash)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_git_commit_hash_platform ON ${this.TABLE_NAME} (git_commit_hash, COALESCE(platform, ''))`,
     `CREATE INDEX IF NOT EXISTS idx_fingerprint_hash ON ${this.TABLE_NAME} (fingerprint_hash)`,
   ];
 

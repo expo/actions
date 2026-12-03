@@ -5,7 +5,7 @@ import { Database } from '../sqlite';
 import { type IDbManager } from './IDbManager';
 
 export class DbMigrationCoordinator {
-  public static readonly CURRENT_SCHEMA_VERSION = 1;
+  public static readonly CURRENT_SCHEMA_VERSION = 2;
   private readonly managers = new Map<string, IDbManager>();
 
   public registerManager(managerId: string, manager: IDbManager): void {
@@ -84,6 +84,19 @@ export class DbMigrationCoordinator {
 
         await GitHubArtifactsDbManager.createTableIfNotExistsAsync(db);
         await db.runAsync('ALTER TABLE fingerprint ADD COLUMN platform TEXT');
+
+        break;
+      }
+
+      case 2: {
+        info(
+          'Migration 1 -> 2: Replacing unique index on git_commit_hash with (git_commit_hash, platform)'
+        );
+
+        await db.runAsync('DROP INDEX IF EXISTS idx_git_commit_hash');
+        await db.runAsync(
+          `CREATE UNIQUE INDEX IF NOT EXISTS idx_git_commit_hash_platform ON fingerprint (git_commit_hash, COALESCE(platform, ''))`
+        );
 
         break;
       }

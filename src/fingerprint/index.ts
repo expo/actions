@@ -52,7 +52,8 @@ export async function createFingerprintOutputAsync(
   let previousFingerprint: FingerprintDbEntity | null = null;
   if (input.previousGitCommitHash) {
     previousFingerprint = await dbManager.getEntityFromGitCommitHashAsync(
-      input.previousGitCommitHash
+      input.previousGitCommitHash,
+      input.platform ?? null
     );
   }
 

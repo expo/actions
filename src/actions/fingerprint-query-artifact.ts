@@ -19,7 +19,7 @@ async function runAction() {
     fingerprintDbCachePath
   );
   try {
-    const githubArtifact = await dbManager.getFirstGitHubArtifactAsync(
+    const githubArtifact = await dbManager.getLatestGitHubArtifactAsync(
       currentFingerprint.hash,
       platform
     );

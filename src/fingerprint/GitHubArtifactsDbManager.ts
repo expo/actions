@@ -54,6 +54,13 @@ export class GitHubArtifactsDbManager implements IDbManager {
     await this.db.runAsync(`DELETE FROM ${GitHubArtifactsDbManager.TABLE_NAME} WHERE id = ?`, id);
   }
 
+  public async deleteArtifactByArtifactIdAsync(artifactId: string): Promise<void> {
+    await this.db.runAsync(
+      `DELETE FROM ${GitHubArtifactsDbManager.TABLE_NAME} WHERE artifact_id = ?`,
+      artifactId
+    );
+  }
+
   public async getArtifactsByFingerprintIdAsync(
     fingerprintId: number
   ): Promise<GitHubArtifactDbEntity[]> {

@@ -179,7 +179,7 @@ describe('rotating fingerprint DB cache lifecycle', () => {
       fingerprint: { sources: [], hash: 'hash-1' },
       platform: 'android',
     });
-    const fp1 = await db1.getEntityFromGitCommitHashAsync('commit-a');
+    const fp1 = await db1.getEntityFromGitCommitHashAsync('commit-a', 'android');
     await db1.getArtifactsManager().insertArtifactAsync({
       fingerprintId: fp1!.id,
       artifactId: 'art-1',
@@ -196,8 +196,10 @@ describe('rotating fingerprint DB cache lifecycle', () => {
     expect(await restoreDbFromCacheAsync('fingerprint-db-android', db2Path)).toBe(db2Path);
     const db2 = new FingerprintDbManager(db2Path);
     await db2.initAsync();
-    expect((await db2.getEntityFromGitCommitHashAsync('commit-a'))?.fingerprintHash).toBe('hash-1');
-    expect((await db2.getFirstGitHubArtifactAsync('hash-1', 'android'))?.artifactId).toBe('art-1');
+    expect(
+      (await db2.getEntityFromGitCommitHashAsync('commit-a', 'android'))?.fingerprintHash
+    ).toBe('hash-1');
+    expect((await db2.getLatestGitHubArtifactAsync('hash-1', 'android'))?.artifactId).toBe('art-1');
     await db2.closeAsync();
 
     // Run 3 (new main run with a new native hash) appends commit-b + art-2 and saves under a fresh key.
@@ -210,7 +212,7 @@ describe('rotating fingerprint DB cache lifecycle', () => {
       fingerprint: { sources: [], hash: 'hash-2' },
       platform: 'android',
     });
-    const fp2 = await db3.getEntityFromGitCommitHashAsync('commit-b');
+    const fp2 = await db3.getEntityFromGitCommitHashAsync('commit-b', 'android');
     await db3.getArtifactsManager().insertArtifactAsync({
       fingerprintId: fp2!.id,
       artifactId: 'art-2',
@@ -227,8 +229,8 @@ describe('rotating fingerprint DB cache lifecycle', () => {
     expect(await restoreDbFromCacheAsync('fingerprint-db-android', db4Path)).toBe(db4Path);
     const db4 = new FingerprintDbManager(db4Path);
     await db4.initAsync();
-    expect((await db4.getFirstGitHubArtifactAsync('hash-1', 'android'))?.artifactId).toBe('art-1');
-    expect((await db4.getFirstGitHubArtifactAsync('hash-2', 'android'))?.artifactId).toBe('art-2');
+    expect((await db4.getLatestGitHubArtifactAsync('hash-1', 'android'))?.artifactId).toBe('art-1');
+    expect((await db4.getLatestGitHubArtifactAsync('hash-2', 'android'))?.artifactId).toBe('art-2');
     await db4.closeAsync();
   });
 

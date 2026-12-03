@@ -70,6 +70,7 @@ runs:
         packager: ${{ inputs.packager }}
         fingerprint-db-cache-key: ${{ inputs.fingerprint-db-cache-key }}
         fingerprint-db-cache-path: ${{ inputs.fingerprint-db-cache-path }}
+        delete-artifact-id: ${{ steps.download-artifact.outcome == 'failure' && steps.query-artifact.outputs.artifact-id || '' }}
 
 inputs:
   platform:
