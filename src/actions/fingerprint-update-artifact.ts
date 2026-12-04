@@ -21,9 +21,13 @@ async function runAction() {
   const packager = getInput('packager');
   const fingerprintDbCacheKey = getInput('fingerprint-db-cache-key');
   const fingerprintDbCachePath = getInput('fingerprint-db-cache-path');
+  const deleteArtifactId = getInput('delete-artifact-id') || undefined;
 
-  const { currentFingerprint, currentGitCommitHash } =
-    await loadFingerprintStateAsync(fingerprintStateFile);
+  const {
+    currentFingerprint,
+    currentGitCommitHash,
+    platform: fingerprintPlatform,
+  } = await loadFingerprintStateAsync(fingerprintStateFile);
 
   const dbManager = await createFingerprintDbManagerAsync(
     packager,
@@ -31,20 +35,25 @@ async function runAction() {
     fingerprintDbCachePath
   );
 
-  await updateFingerprintDbAsync({
-    dbManager,
-    fingerprintDbCacheKey,
-    gitCommitHash: currentGitCommitHash,
-    fingerprint: currentFingerprint,
-    platform,
-    githubArtifact: {
-      artifactId,
-      artifactUrl,
-      artifactDigest,
-      workflowRunId: String(github.context.runId),
-      platform,
-    },
-  });
+  try {
+    await updateFingerprintDbAsync({
+      dbManager,
+      fingerprintDbCacheKey,
+      gitCommitHash: currentGitCommitHash,
+      fingerprint: currentFingerprint,
+      fingerprintPlatform,
+      deleteArtifactId,
+      githubArtifact: {
+        artifactId,
+        artifactUrl,
+        artifactDigest,
+        workflowRunId: String(github.context.runId),
+        platform,
+      },
+    });
+  } finally {
+    await dbManager.closeAsync();
+  }
 }
 
 async function updateFingerprintDbAsync(params: {
@@ -52,7 +61,8 @@ async function updateFingerprintDbAsync(params: {
   fingerprintDbCacheKey: string;
   gitCommitHash: string;
   fingerprint: FingerprintType;
-  platform: string;
+  fingerprintPlatform?: string;
+  deleteArtifactId?: string;
   githubArtifact: {
     artifactId: string;
     artifactUrl: string;
@@ -63,13 +73,18 @@ async function updateFingerprintDbAsync(params: {
 }) {
   await params.dbManager.upsertFingerprintByGitCommitHashAsync(params.gitCommitHash, {
     fingerprint: params.fingerprint,
+    platform: params.fingerprintPlatform,
   });
   const fingerprintEntity = await params.dbManager.getEntityFromGitCommitHashAsync(
-    params.gitCommitHash
+    params.gitCommitHash,
+    params.fingerprintPlatform ?? null
   );
   assert(fingerprintEntity, 'Fingerprint entity should exist after upsert');
 
   const artifactsManager = params.dbManager.getArtifactsManager();
+  if (params.deleteArtifactId) {
+    await artifactsManager.deleteArtifactByArtifactIdAsync(params.deleteArtifactId);
+  }
   await artifactsManager.insertArtifactAsync({
     fingerprintId: fingerprintEntity.id,
     artifactId: params.githubArtifact.artifactId,

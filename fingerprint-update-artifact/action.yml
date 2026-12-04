@@ -35,3 +35,6 @@ inputs:
     description: The path to the fingerprint database cache
     required: false
     default: ${{ runner.tool_cache }}/fingerprint-storage/fingerprint.db
+  delete-artifact-id:
+    description: Optional stale artifact ID to remove before inserting the new artifact
+    required: false

@@ -8,15 +8,39 @@ import { githubApi } from './github';
  * Download or restore from the remote persistent cache to the local folder.
  * This will warn and skip when the feature is not available, e.g. on custom runners.
  */
-export async function downloadCache(cachePath: string, cacheKey: string) {
+export async function downloadCache(cachePath: string, cacheKey: string, restoreKeys?: string[]) {
+  const cacheKeyHit = await restoreCacheKey(cachePath, cacheKey, restoreKeys);
+  return cacheKeyHit ? cachePath : null;
+}
+
+/**
+ * Restore from remote cache and return the matched cache key, or undefined on miss.
+ */
+export async function restoreCacheKey(
+  cachePath: string,
+  cacheKey: string,
+  restoreKeys?: string[],
+  options?: Parameters<typeof cache.restoreCache>[3]
+): Promise<string | undefined> {
   if (!cache.isFeatureAvailable()) {
     core.warning('GitHub Actions cache is not available, skipping cache.');
-    return null;
+    return undefined;
   }
 
-  return await cache
-    .restoreCache([cachePath], cacheKey)
-    .then((cacheKeyHit) => (cacheKeyHit ? cachePath : null), handleCacheErrors);
+  const restorePromise =
+    options !== undefined
+      ? cache.restoreCache([cachePath], cacheKey, restoreKeys, options)
+      : restoreKeys && restoreKeys.length > 0
+        ? cache.restoreCache([cachePath], cacheKey, restoreKeys)
+        : cache.restoreCache([cachePath], cacheKey);
+
+  return await restorePromise.then(
+    (cacheKeyHit) => cacheKeyHit,
+    (error) => {
+      handleCacheErrors(error);
+      return undefined;
+    }
+  );
 }
 
 /**

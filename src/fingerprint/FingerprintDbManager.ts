@@ -57,7 +57,7 @@ export class FingerprintDbManager implements IDbManager {
 
     await this.db.runAsync(
       `INSERT INTO ${FingerprintDbManager.TABLE_NAME} (git_commit_hash, eas_build_id, fingerprint_hash, fingerprint, platform) VALUES (?, ?, ?, json(?), ?) \
-       ON CONFLICT(git_commit_hash) DO UPDATE SET eas_build_id = ?, fingerprint_hash = ?, fingerprint = json(?), platform = ?`,
+       ON CONFLICT(git_commit_hash, COALESCE(platform, '')) DO UPDATE SET eas_build_id = ?, fingerprint_hash = ?, fingerprint = json(?)`,
       gitCommitHash,
       easBuildId,
       params.fingerprint.hash,
@@ -65,8 +65,7 @@ export class FingerprintDbManager implements IDbManager {
       platform,
       easBuildId,
       params.fingerprint.hash,
-      fingerprintString,
-      platform
+      fingerprintString
     );
   }
 
@@ -100,15 +99,28 @@ export class FingerprintDbManager implements IDbManager {
   }
 
   public async getEntityFromGitCommitHashAsync(
-    gitCommitHash: string
+    gitCommitHash: string,
+    platform?: string | null
   ): Promise<FingerprintDbEntity | null> {
     if (!this.db) {
       throw new Error('Database not initialized. Call initAsync() first.');
     }
-    const row = await this.db.getAsync<RawFingerprintDbEntity>(
-      `SELECT * FROM ${FingerprintDbManager.TABLE_NAME} WHERE git_commit_hash = ?`,
-      gitCommitHash
-    );
+    const row =
+      platform === undefined
+        ? await this.db.getAsync<RawFingerprintDbEntity>(
+            `SELECT * FROM ${FingerprintDbManager.TABLE_NAME} WHERE git_commit_hash = ?`,
+            gitCommitHash
+          )
+        : platform === null
+          ? await this.db.getAsync<RawFingerprintDbEntity>(
+              `SELECT * FROM ${FingerprintDbManager.TABLE_NAME} WHERE git_commit_hash = ? AND platform IS NULL`,
+              gitCommitHash
+            )
+          : await this.db.getAsync<RawFingerprintDbEntity>(
+              `SELECT * FROM ${FingerprintDbManager.TABLE_NAME} WHERE git_commit_hash = ? AND platform = ?`,
+              gitCommitHash,
+              platform
+            );
     return row ? FingerprintDbManager.serialize(row) : null;
   }
 
@@ -203,6 +215,54 @@ export class FingerprintDbManager implements IDbManager {
     };
   }
 
+  public async getLatestGitHubArtifactAsync(
+    fingerprintHash: string,
+    platform: string
+  ): Promise<{
+    id: number;
+    artifactId: string;
+    artifactUrl: string;
+    artifactDigest: string;
+    workflowRunId: string;
+    platform: string;
+  } | null> {
+    if (!this.db) {
+      throw new Error('Database not initialized. Call initAsync() first.');
+    }
+
+    const row = await this.db.getAsync<{
+      id: number;
+      artifact_id: string;
+      artifact_url: string;
+      artifact_digest: string;
+      workflow_run_id: string;
+      platform: string;
+    }>(
+      `SELECT ga.id, ga.artifact_id, ga.artifact_url, ga.artifact_digest, ga.workflow_run_id, ga.platform
+       FROM ${FingerprintDbManager.TABLE_NAME} f
+       JOIN github_artifacts ga ON f.id = ga.fingerprint_id
+       WHERE f.fingerprint_hash = ? AND (ga.platform = ? AND (f.platform = ? OR f.platform IS NULL))
+       ORDER BY ga.id DESC, f.id DESC
+       LIMIT 1`,
+      fingerprintHash,
+      platform,
+      platform
+    );
+
+    if (!row) {
+      return null;
+    }
+
+    return {
+      id: row.id,
+      artifactId: row.artifact_id,
+      artifactUrl: row.artifact_url,
+      artifactDigest: row.artifact_digest,
+      workflowRunId: row.workflow_run_id,
+      platform: row.platform,
+    };
+  }
+
   public getArtifactsManager(): GitHubArtifactsDbManager {
     if (!this.db) {
       throw new Error('Database not initialized. Call initAsync() first.');
@@ -210,8 +270,85 @@ export class FingerprintDbManager implements IDbManager {
     return new GitHubArtifactsDbManager(this.db);
   }
 
+  /**
+   * Merge fingerprint rows (keyed by git commit + platform) and github_artifacts rows
+   * (keyed by artifact_id) from another SQLite database into this one without dropping
+   * rows already present in this database.
+   */
+  public async mergeFromDatabaseAsync(sourceDbPath: string): Promise<void> {
+    if (!this.db) {
+      throw new Error('Database not initialized. Call initAsync() first.');
+    }
+
+    const sourceManager = new FingerprintDbManager(sourceDbPath);
+    const sourceDb = await sourceManager.initAsync();
+    try {
+      const sourceFingerprints = await sourceDb.allAsync<RawFingerprintDbEntity>(
+        `SELECT * FROM ${FingerprintDbManager.TABLE_NAME} ORDER BY id ASC`
+      );
+      for (const fp of sourceFingerprints) {
+        const existing = await this.getEntityFromGitCommitHashAsync(
+          fp.git_commit_hash,
+          fp.platform ?? null
+        );
+        if (!existing) {
+          await this.db.runAsync(
+            `INSERT INTO ${FingerprintDbManager.TABLE_NAME} (eas_build_id, git_commit_hash, fingerprint_hash, fingerprint, platform, created_at, updated_at) VALUES (?, ?, ?, json(?), ?, ?, ?)`,
+            fp.eas_build_id ?? '',
+            fp.git_commit_hash,
+            fp.fingerprint_hash,
+            fp.fingerprint,
+            fp.platform ?? null,
+            fp.created_at,
+            fp.updated_at
+          );
+        }
+      }
+
+      const sourceArtifacts = await sourceDb.allAsync<{
+        artifact_id: string;
+        artifact_url: string;
+        artifact_digest: string;
+        workflow_run_id: string;
+        platform: string;
+        git_commit_hash: string;
+        fp_platform: string | null;
+      }>(
+        `SELECT ga.artifact_id, ga.artifact_url, ga.artifact_digest, ga.workflow_run_id, ga.platform, f.git_commit_hash, f.platform as fp_platform
+         FROM github_artifacts ga
+         JOIN ${FingerprintDbManager.TABLE_NAME} f ON ga.fingerprint_id = f.id
+         ORDER BY ga.id ASC`
+      );
+      const artifactsManager = this.getArtifactsManager();
+      for (const artifact of sourceArtifacts) {
+        const existingArtifact = await artifactsManager.getArtifactByArtifactIdAsync(
+          artifact.artifact_id
+        );
+        if (existingArtifact) {
+          continue;
+        }
+        const targetFp = await this.getEntityFromGitCommitHashAsync(
+          artifact.git_commit_hash,
+          artifact.fp_platform ?? null
+        );
+        if (targetFp) {
+          await artifactsManager.insertArtifactAsync({
+            fingerprintId: targetFp.id,
+            artifactId: artifact.artifact_id,
+            artifactUrl: artifact.artifact_url,
+            artifactDigest: artifact.artifact_digest,
+            workflowRunId: artifact.workflow_run_id,
+            platform: artifact.platform,
+          });
+        }
+      }
+    } finally {
+      await sourceManager.closeAsync();
+    }
+  }
+
   public async closeAsync(): Promise<void> {
-    this.db?.closeAsync();
+    await this.db?.closeAsync();
   }
 
   //#region private
@@ -230,7 +367,7 @@ export class FingerprintDbManager implements IDbManager {
   ];
 
   private static readonly INDEXES = [
-    `CREATE UNIQUE INDEX IF NOT EXISTS idx_git_commit_hash ON ${this.TABLE_NAME} (git_commit_hash)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_git_commit_hash_platform ON ${this.TABLE_NAME} (git_commit_hash, COALESCE(platform, ''))`,
     `CREATE INDEX IF NOT EXISTS idx_fingerprint_hash ON ${this.TABLE_NAME} (fingerprint_hash)`,
   ];
 

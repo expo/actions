@@ -30,6 +30,21 @@ describe(downloadCache, () => {
     await expect(downloadCache('/test', 'test-key')).resolves.toBe('/test');
   });
 
+  it('passes restoreKeys to restoreCache when provided', async () => {
+    const restoreCache = mock().mockResolvedValue('test-prefix-123');
+    mock.module('@actions/cache', () => ({
+      isFeatureAvailable: mock().mockReturnValue(true),
+      restoreCache,
+    }));
+    await expect(
+      downloadCache('/test', 'test-prefix-latest', ['test-prefix-', 'test-key'])
+    ).resolves.toBe('/test');
+    expect(restoreCache).toHaveBeenCalledWith(['/test'], 'test-prefix-latest', [
+      'test-prefix-',
+      'test-key',
+    ]);
+  });
+
   // When running jobs in parallel, the cache might throw an error where one job reserved the cache
   it('warns when cache throws ReserveCacheError', async () => {
     mock.module('@actions/cache', () => ({

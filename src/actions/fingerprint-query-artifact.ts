@@ -18,21 +18,25 @@ async function runAction() {
     fingerprintDbCacheKey,
     fingerprintDbCachePath
   );
-  const githubArtifact = await dbManager.getFirstGitHubArtifactAsync(
-    currentFingerprint.hash,
-    platform
-  );
-  info(
-    `Querying artifact - platform[${platform}] hash[${currentFingerprint.hash}] isEmptyDiff[${diff.length === 0}] githubArtifact[${githubArtifact?.artifactUrl ?? ''}]`
-  );
+  try {
+    const githubArtifact = await dbManager.getLatestGitHubArtifactAsync(
+      currentFingerprint.hash,
+      platform
+    );
+    info(
+      `Querying artifact - platform[${platform}] hash[${currentFingerprint.hash}] isEmptyDiff[${diff.length === 0}] githubArtifact[${githubArtifact?.artifactUrl ?? ''}]`
+    );
 
-  if (githubArtifact && diff.length === 0) {
-    setOutput('artifact-id', githubArtifact.artifactId);
-    setOutput('artifact-url', githubArtifact.artifactUrl);
-    setOutput('run-id', githubArtifact.workflowRunId);
-  } else {
-    setOutput('artifact-id', '');
-    setOutput('artifact-url', '');
-    setOutput('run-id', '');
+    if (githubArtifact) {
+      setOutput('artifact-id', githubArtifact.artifactId);
+      setOutput('artifact-url', githubArtifact.artifactUrl);
+      setOutput('run-id', githubArtifact.workflowRunId);
+    } else {
+      setOutput('artifact-id', '');
+      setOutput('artifact-url', '');
+      setOutput('run-id', '');
+    }
+  } finally {
+    await dbManager.closeAsync();
   }
 }

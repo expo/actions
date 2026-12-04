@@ -191,5 +191,43 @@ describe('DbMigrationCoordinator', () => {
       `);
       expect(tables).toHaveLength(1);
     });
+
+    it('should migrate from version 1 to 2 to allow multiple platforms per git commit', async () => {
+      await db.runAsync('PRAGMA user_version = 1');
+      await db.runAsync(`
+        CREATE TABLE fingerprint (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          eas_build_id TEXT,
+          git_commit_hash TEXT NOT NULL,
+          fingerprint_hash TEXT NOT NULL,
+          fingerprint TEXT NOT NULL,
+          platform TEXT
+        )
+      `);
+      await db.runAsync('CREATE UNIQUE INDEX idx_git_commit_hash ON fingerprint (git_commit_hash)');
+      await db.runAsync(
+        `INSERT INTO fingerprint (git_commit_hash, fingerprint_hash, fingerprint, platform) VALUES ('commit1', 'hash-combined', '{}', NULL)`
+      );
+
+      const manager1 = new MockDbManager('fingerprint');
+      coordinator.registerManager('fingerprint', manager1);
+
+      await coordinator.initializeDatabase(db);
+
+      expect(await coordinator.getCurrentDatabaseVersion(db)).toBe(2);
+
+      // Same commit can now hold android, ios, and NULL (combined) rows concurrently.
+      await db.runAsync(
+        `INSERT INTO fingerprint (git_commit_hash, fingerprint_hash, fingerprint, platform) VALUES ('commit1', 'hash-android', '{}', 'android')`
+      );
+      await db.runAsync(
+        `INSERT INTO fingerprint (git_commit_hash, fingerprint_hash, fingerprint, platform) VALUES ('commit1', 'hash-ios', '{}', 'ios')`
+      );
+
+      const rows = await db.allAsync<{ platform: string | null }>(
+        `SELECT platform FROM fingerprint WHERE git_commit_hash = 'commit1' ORDER BY id ASC`
+      );
+      expect(rows.map((r) => r.platform)).toEqual([null, 'android', 'ios']);
+    });
   });
 });

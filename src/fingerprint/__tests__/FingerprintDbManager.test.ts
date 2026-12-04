@@ -472,6 +472,185 @@ describe(FingerprintDbManager, () => {
       const result = await fingerprintDbManager.getFirstGitHubArtifactAsync('multiHash', 'ios');
       expect(result?.artifactId).toBe('artifact-first');
     });
+
+    it('should preserve combined (null-platform) fingerprints for both ios and android artifacts', async () => {
+      const artifactsManager = fingerprintDbManager.getArtifactsManager();
+      await fingerprintDbManager.upsertFingerprintByGitCommitHashAsync('sharedCommit', {
+        fingerprint: { sources: [], hash: 'sharedHash' },
+        platform: undefined,
+      });
+      const fp1 = await fingerprintDbManager.getEntityFromGitCommitHashAsync('sharedCommit');
+      await artifactsManager.insertArtifactAsync({
+        fingerprintId: fp1!.id,
+        artifactId: 'art-ios',
+        artifactUrl: 'https://github.com/example/ios.zip',
+        artifactDigest: 'sha256:ios',
+        workflowRunId: '401',
+        platform: 'ios',
+      });
+
+      await fingerprintDbManager.upsertFingerprintByGitCommitHashAsync('sharedCommit', {
+        fingerprint: { sources: [], hash: 'sharedHash' },
+        platform: undefined,
+      });
+      const fp2 = await fingerprintDbManager.getEntityFromGitCommitHashAsync('sharedCommit');
+      await artifactsManager.insertArtifactAsync({
+        fingerprintId: fp2!.id,
+        artifactId: 'art-android',
+        artifactUrl: 'https://github.com/example/android.zip',
+        artifactDigest: 'sha256:android',
+        workflowRunId: '402',
+        platform: 'android',
+      });
+
+      expect(
+        (await fingerprintDbManager.getFirstGitHubArtifactAsync('sharedHash', 'ios'))?.artifactId
+      ).toBe('art-ios');
+      expect(
+        (await fingerprintDbManager.getFirstGitHubArtifactAsync('sharedHash', 'android'))
+          ?.artifactId
+      ).toBe('art-android');
+    });
+  });
+
+  describe('FingerprintDbManager - per-platform commits and getLatestGitHubArtifactAsync', () => {
+    it('should store android, ios, and combined fingerprints separately for the same git commit', async () => {
+      const artifactsManager = fingerprintDbManager.getArtifactsManager();
+
+      await fingerprintDbManager.upsertFingerprintByGitCommitHashAsync('sameCommit', {
+        fingerprint: { sources: [], hash: 'androidHash' },
+        platform: 'android',
+      });
+      await fingerprintDbManager.upsertFingerprintByGitCommitHashAsync('sameCommit', {
+        fingerprint: { sources: [], hash: 'iosHash' },
+        platform: 'ios',
+      });
+      await fingerprintDbManager.upsertFingerprintByGitCommitHashAsync('sameCommit', {
+        fingerprint: { sources: [], hash: 'combinedHash' },
+        platform: undefined,
+      });
+
+      const androidEntity = await fingerprintDbManager.getEntityFromGitCommitHashAsync(
+        'sameCommit',
+        'android'
+      );
+      const iosEntity = await fingerprintDbManager.getEntityFromGitCommitHashAsync(
+        'sameCommit',
+        'ios'
+      );
+      const combinedEntity = await fingerprintDbManager.getEntityFromGitCommitHashAsync(
+        'sameCommit',
+        null
+      );
+
+      expect(androidEntity?.fingerprintHash).toBe('androidHash');
+      expect(androidEntity?.platform).toBe('android');
+      expect(iosEntity?.fingerprintHash).toBe('iosHash');
+      expect(iosEntity?.platform).toBe('ios');
+      expect(combinedEntity?.fingerprintHash).toBe('combinedHash');
+      expect(combinedEntity?.platform).toBeNull();
+      expect(new Set([androidEntity?.id, iosEntity?.id, combinedEntity?.id]).size).toBe(3);
+
+      await artifactsManager.insertArtifactAsync({
+        fingerprintId: androidEntity!.id,
+        artifactId: 'art-android',
+        artifactUrl: 'https://github.com/example/android.zip',
+        artifactDigest: 'sha256:android',
+        workflowRunId: '501',
+        platform: 'android',
+      });
+      await artifactsManager.insertArtifactAsync({
+        fingerprintId: iosEntity!.id,
+        artifactId: 'art-ios',
+        artifactUrl: 'https://github.com/example/ios.zip',
+        artifactDigest: 'sha256:ios',
+        workflowRunId: '502',
+        platform: 'ios',
+      });
+
+      expect(
+        (await fingerprintDbManager.getLatestGitHubArtifactAsync('androidHash', 'android'))
+          ?.artifactId
+      ).toBe('art-android');
+      expect(
+        (await fingerprintDbManager.getLatestGitHubArtifactAsync('iosHash', 'ios'))?.artifactId
+      ).toBe('art-ios');
+      expect(
+        await fingerprintDbManager.getLatestGitHubArtifactAsync('androidHash', 'ios')
+      ).toBeNull();
+    });
+
+    it('should return the newest artifact across multiple commits and artifacts', async () => {
+      const artifactsManager = fingerprintDbManager.getArtifactsManager();
+
+      await fingerprintDbManager.upsertFingerprintByGitCommitHashAsync('gitHash1', {
+        fingerprint: { sources: [], hash: 'sameHash' },
+        platform: 'android',
+      });
+      const fp1 = await fingerprintDbManager.getEntityFromGitCommitHashAsync('gitHash1', 'android');
+      await artifactsManager.insertArtifactAsync({
+        fingerprintId: fp1!.id,
+        artifactId: 'artifact-old',
+        artifactUrl: 'https://github.com/example/old.zip',
+        artifactDigest: 'sha256:old',
+        workflowRunId: '100',
+        platform: 'android',
+      });
+
+      await fingerprintDbManager.upsertFingerprintByGitCommitHashAsync('gitHash2', {
+        fingerprint: { sources: [], hash: 'sameHash' },
+        platform: 'android',
+      });
+      const fp2 = await fingerprintDbManager.getEntityFromGitCommitHashAsync('gitHash2', 'android');
+      await artifactsManager.insertArtifactAsync({
+        fingerprintId: fp2!.id,
+        artifactId: 'artifact-new',
+        artifactUrl: 'https://github.com/example/new.zip',
+        artifactDigest: 'sha256:new',
+        workflowRunId: '200',
+        platform: 'android',
+      });
+
+      const result = await fingerprintDbManager.getLatestGitHubArtifactAsync('sameHash', 'android');
+      expect(result?.artifactId).toBe('artifact-new');
+      expect(result?.workflowRunId).toBe('200');
+    });
+
+    it('should replace a deleted stale artifact with the fallback build artifact', async () => {
+      const artifactsManager = fingerprintDbManager.getArtifactsManager();
+
+      await fingerprintDbManager.upsertFingerprintByGitCommitHashAsync('gitHash1', {
+        fingerprint: { sources: [], hash: 'stableHash' },
+        platform: 'android',
+      });
+      const fp1 = await fingerprintDbManager.getEntityFromGitCommitHashAsync('gitHash1', 'android');
+      await artifactsManager.insertArtifactAsync({
+        fingerprintId: fp1!.id,
+        artifactId: 'artifact-expired',
+        artifactUrl: 'https://github.com/example/expired.zip',
+        artifactDigest: 'sha256:expired',
+        workflowRunId: '100',
+        platform: 'android',
+      });
+
+      await artifactsManager.deleteArtifactByArtifactIdAsync('artifact-expired');
+      await artifactsManager.insertArtifactAsync({
+        fingerprintId: fp1!.id,
+        artifactId: 'artifact-rebuilt',
+        artifactUrl: 'https://github.com/example/rebuilt.zip',
+        artifactDigest: 'sha256:rebuilt',
+        workflowRunId: '200',
+        platform: 'android',
+      });
+
+      expect(await artifactsManager.getArtifactByArtifactIdAsync('artifact-expired')).toBeNull();
+      const result = await fingerprintDbManager.getLatestGitHubArtifactAsync(
+        'stableHash',
+        'android'
+      );
+      expect(result?.artifactId).toBe('artifact-rebuilt');
+      expect(result?.workflowRunId).toBe('200');
+    });
   });
 
   it('database initialization with migration system should work correctly', async () => {
