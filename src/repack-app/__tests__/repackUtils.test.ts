@@ -1,20 +1,32 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { fs, vol } from 'memfs';
+import nodeFs from 'node:fs';
+import nodeFsPromises from 'node:fs/promises';
 import path from 'node:path';
 
 import { determineSourceAppPathAsync, pathExistsAsync } from '../repackUtils';
 
-mock.module('node:fs', () => ({ default: fs }));
-mock.module('node:fs/promises', () => ({ default: fs.promises }));
-mock.module('glob', () => ({
-  glob: async (pattern: string, options: { cwd: string; absolute: boolean }) => {
-    const result = await vol.promises.glob(pattern, { cwd: options.cwd });
-    if (options.absolute) {
-      return result.map((file) => path.join(options.cwd, file));
-    }
-    return result;
-  },
-}));
+const realFs = { ...nodeFs, promises: { ...nodeFsPromises } };
+const realFsPromises = { ...nodeFsPromises };
+
+beforeAll(() => {
+  mock.module('node:fs', () => ({ default: fs }));
+  mock.module('node:fs/promises', () => ({ default: fs.promises }));
+  mock.module('glob', () => ({
+    glob: async (pattern: string, options: { cwd: string; absolute: boolean }) => {
+      const result = await vol.promises.glob(pattern, { cwd: options.cwd });
+      if (options.absolute) {
+        return result.map((file) => path.join(options.cwd, file));
+      }
+      return result;
+    },
+  }));
+});
+
+afterAll(() => {
+  mock.module('node:fs', () => ({ default: realFs }));
+  mock.module('node:fs/promises', () => ({ default: realFsPromises }));
+});
 
 describe('determineSourceAppPathAsync', () => {
   const tempDir = '/tmp/test';

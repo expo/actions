@@ -270,6 +270,83 @@ export class FingerprintDbManager implements IDbManager {
     return new GitHubArtifactsDbManager(this.db);
   }
 
+  /**
+   * Merge fingerprint rows (keyed by git commit + platform) and github_artifacts rows
+   * (keyed by artifact_id) from another SQLite database into this one without dropping
+   * rows already present in this database.
+   */
+  public async mergeFromDatabaseAsync(sourceDbPath: string): Promise<void> {
+    if (!this.db) {
+      throw new Error('Database not initialized. Call initAsync() first.');
+    }
+
+    const sourceManager = new FingerprintDbManager(sourceDbPath);
+    const sourceDb = await sourceManager.initAsync();
+    try {
+      const sourceFingerprints = await sourceDb.allAsync<RawFingerprintDbEntity>(
+        `SELECT * FROM ${FingerprintDbManager.TABLE_NAME} ORDER BY id ASC`
+      );
+      for (const fp of sourceFingerprints) {
+        const existing = await this.getEntityFromGitCommitHashAsync(
+          fp.git_commit_hash,
+          fp.platform ?? null
+        );
+        if (!existing) {
+          await this.db.runAsync(
+            `INSERT INTO ${FingerprintDbManager.TABLE_NAME} (eas_build_id, git_commit_hash, fingerprint_hash, fingerprint, platform, created_at, updated_at) VALUES (?, ?, ?, json(?), ?, ?, ?)`,
+            fp.eas_build_id ?? '',
+            fp.git_commit_hash,
+            fp.fingerprint_hash,
+            fp.fingerprint,
+            fp.platform ?? null,
+            fp.created_at,
+            fp.updated_at
+          );
+        }
+      }
+
+      const sourceArtifacts = await sourceDb.allAsync<{
+        artifact_id: string;
+        artifact_url: string;
+        artifact_digest: string;
+        workflow_run_id: string;
+        platform: string;
+        git_commit_hash: string;
+        fp_platform: string | null;
+      }>(
+        `SELECT ga.artifact_id, ga.artifact_url, ga.artifact_digest, ga.workflow_run_id, ga.platform, f.git_commit_hash, f.platform as fp_platform
+         FROM github_artifacts ga
+         JOIN ${FingerprintDbManager.TABLE_NAME} f ON ga.fingerprint_id = f.id
+         ORDER BY ga.id ASC`
+      );
+      const artifactsManager = this.getArtifactsManager();
+      for (const artifact of sourceArtifacts) {
+        const existingArtifact = await artifactsManager.getArtifactByArtifactIdAsync(
+          artifact.artifact_id
+        );
+        if (existingArtifact) {
+          continue;
+        }
+        const targetFp = await this.getEntityFromGitCommitHashAsync(
+          artifact.git_commit_hash,
+          artifact.fp_platform ?? null
+        );
+        if (targetFp) {
+          await artifactsManager.insertArtifactAsync({
+            fingerprintId: targetFp.id,
+            artifactId: artifact.artifact_id,
+            artifactUrl: artifact.artifact_url,
+            artifactDigest: artifact.artifact_digest,
+            workflowRunId: artifact.workflow_run_id,
+            platform: artifact.platform,
+          });
+        }
+      }
+    } finally {
+      await sourceManager.closeAsync();
+    }
+  }
+
   public async closeAsync(): Promise<void> {
     await this.db?.closeAsync();
   }
